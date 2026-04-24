@@ -16,6 +16,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 
+import edu.hitsz.GameConstants;
 import edu.hitsz.audio.AudioCenter;
 import edu.hitsz.aircraft.AbstractEnemy;
 import edu.hitsz.aircraft.BossEnemy;
@@ -28,24 +29,23 @@ import edu.hitsz.bullet.BaseBullet;
 import edu.hitsz.prop.AbstractProp;
 import edu.hitsz.prop.BombProp;
 
-/**
- * Android 游戏视图抽象基类，使用模板方法模式
- * 定义游戏基本框架，子类实现不同难度逻辑（Easy、Normal、Hard）
- */
 public abstract class AbstractGameSurfaceView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
 
-    /**
-     * 游戏结束回调
-     */
     public interface GameOverListener {
         void onGameOver(int score);
+    }
+
+    public interface ScoreChangeListener {
+        void onScoreChanged(int score);
+    }
+
+    public interface LocalDeathListener {
+        void onLocalPlayerDead(int score);
     }
 
     protected SurfaceHolder holder;
     protected Thread gameThread;
     protected volatile boolean isRunning = false;
-
-    // 游戏状态
     protected int backGroundTop = 0;
     protected int timeInterval = 40;
     protected final HeroAircraft heroAircraft;
@@ -74,8 +74,17 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
 
     protected GameOverListener gameOverListener;
     protected Paint scorePaint;
-
     protected boolean musicOn = true;
+
+    private boolean onlineMode = false;
+    private boolean localPlayerDead = false;
+    private boolean rivalDead = false;
+    private int rivalScore = 0;
+    private String onlineStatusText = "";
+    private ScoreChangeListener scoreChangeListener;
+    private LocalDeathListener localDeathListener;
+    private int lastPublishedScore = Integer.MIN_VALUE;
+    private boolean localDeathNotified = false;
 
     public AbstractGameSurfaceView(Context context) {
         this(context, null);
@@ -113,6 +122,41 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         this.gameOverListener = listener;
     }
 
+    public void setScoreChangeListener(ScoreChangeListener scoreChangeListener) {
+        this.scoreChangeListener = scoreChangeListener;
+    }
+
+    public void setLocalDeathListener(LocalDeathListener localDeathListener) {
+        this.localDeathListener = localDeathListener;
+    }
+
+    public void enableOnlineMode() {
+        this.onlineMode = true;
+        this.onlineStatusText = "联机对战中";
+    }
+
+    public void updateOnlineState(int rivalScore, boolean rivalDead, String statusText) {
+        this.rivalScore = rivalScore;
+        this.rivalDead = rivalDead;
+        this.onlineStatusText = statusText == null ? "" : statusText;
+    }
+
+    public int getScoreValue() {
+        return score;
+    }
+
+    public int getRivalScore() {
+        return rivalScore;
+    }
+
+    public boolean isRivalDead() {
+        return rivalDead;
+    }
+
+    public boolean isLocalPlayerDead() {
+        return localPlayerDead;
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         int w = getWidth();
@@ -137,7 +181,9 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
     }
 
     public void startGame() {
-        if (isRunning) return;
+        if (isRunning) {
+            return;
+        }
 
         int w = getWidth();
         int h = getHeight();
@@ -153,6 +199,11 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         bossActive = false;
         bossSpawnCount = 0;
         backGroundTop = 0;
+        localPlayerDead = false;
+        rivalDead = false;
+        rivalScore = 0;
+        localDeathNotified = false;
+        lastPublishedScore = Integer.MIN_VALUE;
         enemyAircrafts.clear();
         heroBullets.clear();
         enemyBullets.clear();
@@ -182,7 +233,9 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (gameOverFlag) return true;
+        if (gameOverFlag || localPlayerDead) {
+            return true;
+        }
 
         int x = (int) event.getX();
         int y = (int) event.getY();
@@ -203,7 +256,6 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
                 gameUpdate();
                 drawFrame();
             } else {
-                // 避免空转占用 CPU，减少主线程卡顿
                 try {
                     Thread.sleep(1);
                 } catch (InterruptedException e) {
@@ -215,7 +267,10 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
     }
 
     protected void gameUpdate() {
-        if (gameOverFlag) return;
+        if (gameOverFlag) {
+            publishScoreIfNeeded();
+            return;
+        }
 
         time += timeInterval;
 
@@ -242,16 +297,37 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         propsMoveAction();
         crashCheckAction();
         postProcessAction();
+        publishScoreIfNeeded();
 
         if (heroAircraft.getHp() <= 0) {
-            gameOverFlag = true;
-            if (musicOn) {
-                AudioCenter.get().playSfx(AudioCenter.SfxType.GAME_OVER);
+            handleHeroDeath();
+        }
+    }
+
+    private void handleHeroDeath() {
+        if (localPlayerDead) {
+            return;
+        }
+        localPlayerDead = true;
+        gameOverFlag = true;
+        if (musicOn) {
+            AudioCenter.get().playSfx(AudioCenter.SfxType.GAME_OVER);
+        }
+        AudioCenter.get().stopBgm();
+        if (onlineMode) {
+            if (!localDeathNotified && localDeathListener != null) {
+                localDeathNotified = true;
+                post(() -> localDeathListener.onLocalPlayerDead(score));
             }
-            AudioCenter.get().stopBgm();
-            if (gameOverListener != null) {
-                post(() -> gameOverListener.onGameOver(score));
-            }
+        } else if (gameOverListener != null) {
+            post(() -> gameOverListener.onGameOver(score));
+        }
+    }
+
+    private void publishScoreIfNeeded() {
+        if (onlineMode && scoreChangeListener != null && score != lastPublishedScore) {
+            lastPublishedScore = score;
+            post(() -> scoreChangeListener.onScoreChanged(score));
         }
     }
 
@@ -264,34 +340,16 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         return false;
     }
 
-    /**
-     * 模板方法：检查难度是否应该增加
-     */
     protected abstract void checkDifficultyIncrease();
 
-    /**
-     * 模板方法：应用难度调整到敌机
-     */
     protected abstract void applyDifficultyAdjustments(AbstractEnemy enemy);
 
-    /**
-     * 模板方法：获取Boss敌机血量
-     */
     protected abstract int getBossHp();
 
-    /**
-     * 模板方法：是否应该产生Boss敌机
-     */
     protected abstract boolean shouldSpawnBoss();
 
-    /**
-     * 模板方法：根据游戏状态创建敌机
-     */
     protected abstract AbstractEnemy createEnemyByGameState();
 
-    /**
-     * 检查难度增加的具体实现（Normal、Hard 可调用）
-     */
     protected void doCheckDifficultyIncrease() {
         if (time - lastDifficultyIncreaseTime >= difficultyIncreaseInterval) {
             increaseDifficulty();
@@ -299,9 +357,6 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         }
     }
 
-    /**
-     * 增加难度（Hard 可重写以增加 Boss 血量）
-     */
     protected void increaseDifficulty() {
         enemyMaxNumber += 1;
         mobEnemyHpMultiplier *= 1.05;
@@ -310,9 +365,6 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         bossSpawnThreshold += 100;
     }
 
-    /**
-     * 应用难度调整的具体实现（Normal、Hard 可调用）
-     */
     protected void doApplyDifficultyAdjustments(AbstractEnemy enemy) {
         if (enemy instanceof MobEnemy) {
             int newHp = (int) (enemy.getHp() * mobEnemyHpMultiplier);
@@ -328,21 +380,31 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
     }
 
     protected void bulletsMoveAction() {
-        for (BaseBullet b : heroBullets) b.forward();
-        for (BaseBullet b : enemyBullets) b.forward();
+        for (BaseBullet b : heroBullets) {
+            b.forward();
+        }
+        for (BaseBullet b : enemyBullets) {
+            b.forward();
+        }
     }
 
     protected void aircraftsMoveAction() {
-        for (AbstractEnemy e : enemyAircrafts) e.forward();
+        for (AbstractEnemy e : enemyAircrafts) {
+            e.forward();
+        }
     }
 
     protected void propsMoveAction() {
-        for (AbstractProp p : props) p.forward();
+        for (AbstractProp p : props) {
+            p.forward();
+        }
     }
 
     protected void crashCheckAction() {
         for (BaseBullet bullet : enemyBullets) {
-            if (bullet.notValid() || heroAircraft.notValid()) continue;
+            if (bullet.notValid() || heroAircraft.notValid()) {
+                continue;
+            }
             if (heroAircraft.crash(bullet)) {
                 heroAircraft.decreaseHp(bullet.getPower());
                 bullet.vanish();
@@ -350,9 +412,13 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         }
 
         for (BaseBullet bullet : heroBullets) {
-            if (bullet.notValid()) continue;
+            if (bullet.notValid()) {
+                continue;
+            }
             for (AbstractEnemy enemy : enemyAircrafts) {
-                if (enemy.notValid()) continue;
+                if (enemy.notValid()) {
+                    continue;
+                }
                 if (enemy.crash(bullet)) {
                     enemy.decreaseHp(bullet.getPower());
                     bullet.vanish();
@@ -360,10 +426,13 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
                         AudioCenter.get().playSfx(AudioCenter.SfxType.HIT);
                     }
                     if (enemy.notValid()) {
-                        if (enemy instanceof MobEnemy) score += 30;
-                        else if (enemy instanceof EliteEnemy) score += 50;
-                        else if (enemy instanceof SuperEliteEnemy) score += 80;
-                        else if (enemy instanceof BossEnemy) {
+                        if (enemy instanceof MobEnemy) {
+                            score += 30;
+                        } else if (enemy instanceof EliteEnemy) {
+                            score += 50;
+                        } else if (enemy instanceof SuperEliteEnemy) {
+                            score += 80;
+                        } else if (enemy instanceof BossEnemy) {
                             score += 120;
                             bossActive = false;
                             if (musicOn) {
@@ -372,9 +441,11 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
                             BossEnemy boss = (BossEnemy) enemy;
                             props.addAll(boss.dropMultipleProps());
                         }
-                        if (enemy instanceof AbstractEnemy && !(enemy instanceof BossEnemy)) {
-                            AbstractProp prop = ((AbstractEnemy) enemy).dropProp();
-                            if (prop != null) props.add(prop);
+                        if (!(enemy instanceof BossEnemy)) {
+                            AbstractProp prop = enemy.dropProp();
+                            if (prop != null) {
+                                props.add(prop);
+                            }
                         }
                     }
                 }
@@ -388,7 +459,9 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         Iterator<AbstractProp> it = props.iterator();
         while (it.hasNext()) {
             AbstractProp prop = it.next();
-            if (prop.notValid() || heroAircraft.notValid()) continue;
+            if (prop.notValid() || heroAircraft.notValid()) {
+                continue;
+            }
             if (prop.crash(heroAircraft)) {
                 if (prop instanceof BombProp) {
                     BombProp bomb = (BombProp) prop;
@@ -424,7 +497,9 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
 
     protected void drawFrame() {
         Canvas canvas = holder.lockCanvas();
-        if (canvas == null) return;
+        if (canvas == null) {
+            return;
+        }
         try {
             drawGame(canvas);
         } finally {
@@ -436,19 +511,19 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         int w = GameConfig.WINDOW_WIDTH;
         int h = GameConfig.WINDOW_HEIGHT;
 
-        // 清空画布，避免上一帧残留导致卡顿、重复、鬼影
         canvas.drawColor(Color.BLACK);
 
         Bitmap bg = getBackgroundBitmap();
         if (bg != null) {
-            // 使用 Rect 将背景拉伸至全屏，避免尺寸不匹配时的重复/留白
             Rect dst1 = new Rect(0, backGroundTop - h, w, backGroundTop);
             Rect dst2 = new Rect(0, backGroundTop, w, backGroundTop + h);
             canvas.drawBitmap(bg, null, dst1, null);
             canvas.drawBitmap(bg, null, dst2, null);
         }
         backGroundTop += 1;
-        if (backGroundTop >= h) backGroundTop = 0;
+        if (backGroundTop >= h) {
+            backGroundTop = 0;
+        }
 
         drawObjects(canvas, enemyBullets);
         drawObjects(canvas, heroBullets);
@@ -456,26 +531,37 @@ public abstract class AbstractGameSurfaceView extends SurfaceView implements Sur
         drawObjects(canvas, enemyAircrafts);
 
         Bitmap heroImg = ImageManager.HERO_IMAGE;
-        if (heroImg != null) {
+        if (heroImg != null && !localPlayerDead) {
             canvas.drawBitmap(heroImg,
                     heroAircraft.getLocationX() - heroImg.getWidth() / 2f,
                     heroAircraft.getLocationY() - heroImg.getHeight() / 2f, null);
         }
 
-        // 下移文字，避免与状态栏重叠
         int textOffsetY = 80;
         canvas.drawText("SCORE:" + score, 20, 50 + textOffsetY, scorePaint);
-        canvas.drawText("LIFE:" + heroAircraft.getHp(), 20, 90 + textOffsetY, scorePaint);
+        canvas.drawText("LIFE:" + Math.max(heroAircraft.getHp(), 0), 20, 90 + textOffsetY, scorePaint);
         canvas.drawText("BOSS:" + bossSpawnCount + "/5", 20, 130 + textOffsetY, scorePaint);
+
+        if (onlineMode) {
+            canvas.drawText("RIVAL:" + rivalScore, 20, 170 + textOffsetY, scorePaint);
+            canvas.drawText("STATUS:" + onlineStatusText, 20, 210 + textOffsetY, scorePaint);
+        }
 
         if (bossActive) {
             canvas.drawText("BOSS ALERT!", w / 2f - 80, 50 + textOffsetY, scorePaint);
         }
+        if (onlineMode && localPlayerDead) {
+            canvas.drawText("WAITING...", w / 2f - 80, h / 2f, scorePaint);
+        }
     }
 
     protected Bitmap getBackgroundBitmap() {
-        if ("简单".equals(difficulty)) return ImageManager.BACKGROUND_IMAGE_EASY;
-        if ("中等".equals(difficulty)) return ImageManager.BACKGROUND_IMAGE_NORMAL;
+        if (GameConstants.DIFFICULTY_EASY.equals(difficulty)) {
+            return ImageManager.BACKGROUND_IMAGE_EASY;
+        }
+        if (GameConstants.DIFFICULTY_NORMAL.equals(difficulty)) {
+            return ImageManager.BACKGROUND_IMAGE_NORMAL;
+        }
         return ImageManager.BACKGROUND_IMAGE_HARD;
     }
 

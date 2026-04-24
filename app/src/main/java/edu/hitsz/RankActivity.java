@@ -6,14 +6,15 @@ import android.text.InputFilter;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.Arrays;
 import java.util.List;
@@ -23,13 +24,13 @@ import edu.hitsz.score.ScoreDaoImpl;
 import edu.hitsz.score.ScoreListAdapter;
 import edu.hitsz.score.ScoreRecord;
 
-/**
- * 排行榜页面
- */
 public class RankActivity extends AppCompatActivity {
 
     private String difficulty = "";
     private int score = 0;
+    private int rivalScore = 0;
+    private boolean isOnlineResult = false;
+    private boolean hasGameResult = false;
 
     private TextView summary;
     private TextView emptyHint;
@@ -37,6 +38,10 @@ public class RankActivity extends AppCompatActivity {
     private Spinner spinnerDifficulty;
     private MaterialButton btnBack;
     private MaterialButton btnClear;
+    private LinearLayout onlineResultPanel;
+    private TextView onlineMyScore;
+    private TextView onlineRivalScore;
+    private TextView onlineResultStatus;
 
     private ScoreDao scoreDao;
     private ScoreListAdapter adapter;
@@ -46,10 +51,13 @@ public class RankActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_rank);
 
+        hasGameResult = getIntent().hasExtra(GameConstants.EXTRA_SCORE);
         score = getIntent().getIntExtra(GameConstants.EXTRA_SCORE, 0);
+        rivalScore = getIntent().getIntExtra(GameConstants.EXTRA_RIVAL_SCORE, 0);
+        isOnlineResult = getIntent().getBooleanExtra(GameConstants.EXTRA_IS_ONLINE_RESULT, false);
         difficulty = getIntent().getStringExtra(GameConstants.EXTRA_DIFFICULTY);
         if (difficulty == null) {
-            difficulty = "";
+            difficulty = GameConstants.DIFFICULTY_EASY;
         }
 
         summary = findViewById(R.id.rank_score_summary);
@@ -60,14 +68,18 @@ public class RankActivity extends AppCompatActivity {
         spinnerDifficulty = findViewById(R.id.spinner_difficulty);
         btnBack = findViewById(R.id.btn_back_menu);
         btnClear = findViewById(R.id.btn_clear_rank);
+        onlineResultPanel = findViewById(R.id.online_result_panel);
+        onlineMyScore = findViewById(R.id.online_my_score);
+        onlineRivalScore = findViewById(R.id.online_rival_score);
+        onlineResultStatus = findViewById(R.id.online_result_status);
 
         scoreDao = new ScoreDaoImpl(getApplicationContext());
         adapter = new ScoreListAdapter(this, this::confirmDelete);
         listView.setAdapter(adapter);
 
         btnClear.setOnClickListener(v -> confirmClear());
-
         setupDifficultySpinner();
+        setupOnlineResult();
 
         btnBack.setOnClickListener(v -> {
             Intent intent = new Intent(this, MainActivity.class);
@@ -76,11 +88,27 @@ public class RankActivity extends AppCompatActivity {
             finish();
         });
 
-        // 如果是从游戏结束跳转且有分数，则引导保存一次
-        if (score > 0 && difficulty != null && !difficulty.isEmpty()) {
+        if (hasGameResult && difficulty != null && !difficulty.isEmpty()) {
             showSaveDialog();
         } else {
             refreshList();
+        }
+    }
+
+    private void setupOnlineResult() {
+        if (!isOnlineResult) {
+            onlineResultPanel.setVisibility(View.GONE);
+            return;
+        }
+        onlineResultPanel.setVisibility(View.VISIBLE);
+        onlineMyScore.setText(getString(R.string.online_result_my_score, score));
+        onlineRivalScore.setText(getString(R.string.online_result_rival_score, rivalScore));
+        if (score > rivalScore) {
+            onlineResultStatus.setText(R.string.online_result_win);
+        } else if (score < rivalScore) {
+            onlineResultStatus.setText(R.string.online_result_lose);
+        } else {
+            onlineResultStatus.setText(R.string.online_result_draw);
         }
     }
 
@@ -98,7 +126,9 @@ public class RankActivity extends AppCompatActivity {
         spinnerDifficulty.setAdapter(spinnerAdapter);
 
         int idx = difficulties.indexOf(difficulty);
-        if (idx < 0) idx = 0;
+        if (idx < 0) {
+            idx = 0;
+        }
         spinnerDifficulty.setSelection(idx);
 
         spinnerDifficulty.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
@@ -137,7 +167,9 @@ public class RankActivity extends AppCompatActivity {
                 .setCancelable(false)
                 .setPositiveButton(R.string.rank_save, (dialog, which) -> {
                     String name = input.getText() == null ? "" : input.getText().toString().trim();
-                    if (name.isEmpty()) name = "玩家";
+                    if (name.isEmpty()) {
+                        name = getString(R.string.default_player_name);
+                    }
                     scoreDao.addRecord(new ScoreRecord(name, score, difficulty));
                     refreshList();
                 })

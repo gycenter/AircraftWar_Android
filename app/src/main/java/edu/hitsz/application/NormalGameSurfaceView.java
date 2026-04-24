@@ -3,6 +3,7 @@ package edu.hitsz.application;
 import android.content.Context;
 import android.util.AttributeSet;
 
+import edu.hitsz.GameConstants;
 import edu.hitsz.aircraft.AbstractEnemy;
 import edu.hitsz.aircraft.BossEnemyFactory;
 import edu.hitsz.aircraft.EliteEnemyFactory;
@@ -23,7 +24,7 @@ public class NormalGameSurfaceView extends AbstractGameSurfaceView {
 
     public NormalGameSurfaceView(Context context, AttributeSet attrs) {
         super(context, attrs);
-        setDifficulty("中等");
+        setDifficulty(GameConstants.DIFFICULTY_NORMAL);
         enemyMaxNumber = 5;
         eliteEnemyProbability = 0.2;
     }
